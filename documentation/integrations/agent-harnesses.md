@@ -167,8 +167,23 @@ The approval is a `TOOL_CALL_APPROVED` audit row. It covers the exact tool, argu
 requesting actor, can be used once and expires after 24 hours. The agent then retries the identical
 call; a changed amount or account needs a new approval.
 
+**Reject a held call.** A human can also say no, with a rationale:
+
+```bash
+CLOSEGATE_ACTOR_ID=human:controller closegate-engine toolgate reject tcr_60e593c95fe3 \
+  --rationale "Wrong period; do not post"
+```
+
+The rejection is a `TOOL_CALL_REJECTED` audit row, a terminal state distinct from an approval
+expiring: somebody decided, and the rationale is on record. The request leaves `toolgate pending`
+and cannot then be approved; if an approve and a reject race, the first decision wins and the
+second is refused as already decided. The rejection binds the exact tool, arguments and requesting
+actor, so an identical retry is denied with reason `REJECTED_BY_HUMAN` and returns the earlier
+rejection and its rationale instead of opening a new request. A changed call is a new request and
+needs a fresh decision.
+
 **Every decision is audited.** The gate writes `TOOL_CALL_ALLOWED`, `TOOL_CALL_DENIED`,
-`TOOL_CALL_APPROVAL_REQUIRED` and `TOOL_CALL_APPROVED` rows to the append-only `audit_events`
+`TOOL_CALL_APPROVAL_REQUIRED`, `TOOL_CALL_APPROVED` and `TOOL_CALL_REJECTED` rows to the append-only `audit_events`
 table, readable through `recon://audit` and `query_audit`. When the hook blocks without an answer
 from the gate (gate down, bad configuration), the gate cannot record it, so the hook appends the
 decision to a local JSON Lines file instead: `CLOSEGATE_HOOK_LOG`, or
@@ -181,9 +196,12 @@ rules.
 #### Limits: be clear about what this is
 
 - **Actor identity is configured, not authenticated.** The hook sends the `actor_id` from the
-  plugin options or `CLOSEGATE_HOOK_ACTOR_ID`; nothing in the tool call can change it, and the
-  gate only accepts `llm:` actors on this route. But the gate trusts whatever `X-Actor-Id` it
-  receives, and `toolgate approve` trusts `CLOSEGATE_ACTOR_ID`. closegate has no per-person
+  plugin options or `CLOSEGATE_HOOK_ACTOR_ID`; nothing in the tool call can change it. The
+  gate accepts `llm:` agents on this route, and also `service:` systems asking about their
+  own actions and `human:` requesters (see
+  [`examples/records-hook/`](https://github.com/esploro-group/closegate/tree/main/examples/records-hook);
+  a held call still needs a different human to approve it). But the gate trusts whatever
+  `X-Actor-Id` it receives, and `toolgate approve` trusts `CLOSEGATE_ACTOR_ID`. closegate has no per-person
   authentication on these paths yet: [#54](https://github.com/esploro-group/closegate/issues/54)
   (actor identity end to end) and [#55](https://github.com/esploro-group/closegate/issues/55)
   (roles and MCP tokens scoped to actor prefixes) track it.
@@ -423,6 +441,7 @@ For `requires_human_approval` decisions, the audit row records `payload.approval
 | `expired` | An approval existed for this key, but `expires_at` has passed | `requires_human_approval`; `detail` names the expired `request_id` and timestamp |
 | `none` | No approval has ever been recorded for this key | `requires_human_approval` |
 | `mismatch` | Index row disagrees with `audit_events` (fail closed) | `requires_human_approval`; `detail` explains the mismatch |
+| `rejected` | A human rejected this exact call (verified against its `TOOL_CALL_REJECTED` row) | `deny` (`REJECTED_BY_HUMAN`); `detail` and `rejection_rationale` carry the rationale, no new request is opened |
 
 ### Latency benchmark
 

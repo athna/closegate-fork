@@ -6,6 +6,28 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Added
 
+- **Records-management tool-gate example** (`examples/records-hook/`, #155): a non-agent
+  caller — a call-recording service — asks `POST /gate/tool-call` with `harness: "voicegate"`
+  before deleting a job, exporting a bundle or releasing a legal hold. Reads are allowed,
+  the three writes are held for approval, and a `voicegate.*` wildcard denies anything
+  unlisted. To make that caller expressible, the gate now accepts `service:` and `human:`
+  requesters alongside `llm:` agents (a held call still needs a *different* human to
+  approve it, so nobody approves their own request; `engine:` and unknown prefixes are
+  denied), `service:` is a fourth actor kind, and existing databases are migrated on open.
+  A `service:` identity's only surface is the gate: `resolve_actor()` refuses it the MCP
+  tools. Listed in `examples/README.md` and `examples/run_smoke.sh`.
+
+- **Tool-call gate rejection** (#93). `closegate-engine toolgate reject tcr_... --rationale "..."`
+  lets a `human:` actor close a held tool call instead of leaving it pending forever. The
+  rejection writes one `TOOL_CALL_REJECTED` audit row with the rationale, is a terminal state
+  distinct from an expired approval, and races atomically with approve: the first decision wins
+  and the second is refused as already decided, so a request never has two terminal rows. It is
+  fingerprint-bound — an identical retry is denied with reason `REJECTED_BY_HUMAN` and returns the
+  earlier rejection and its rationale instead of re-pending, while any payload change opens a new
+  request. The `toolgate_approvals` index gains `REJECTED` rows (existing databases are migrated
+  on open) and rejection hits are verified against the audit log, failing closed on mismatch.
+  See [agent harnesses](documentation/integrations/agent-harnesses.md).
+
 - **Periodic access reviews** (part of #80). `closegate-engine access-review report` lists every
   registered identity with its status, audit-log activity (including never-used ids), effective
   permissions and review state (`current`, `stale`, `revoked`); `--fail-on-stale` exits 2 for a
@@ -129,6 +151,10 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Fixed
 
+- The agent service opens and closes its MCP connection pool through a FastAPI
+  `lifespan` handler instead of the deprecated `on_event` hooks, and the FSM
+  property tests no longer call Hypothesis `assume()` outside a `@given` test
+  (#10).
 - YAML policy `rule_source` references now use forward slashes on Windows, matching other platforms (#157).
 - **A suspended caller probing MCP write tools is refused and audited** (#83). Write tools
   checked ids, enums and payloads before the kill-switch check, so a suspended agent sending an
@@ -207,6 +233,19 @@ All notable changes to closegate are documented here. The format follows [Keep a
 
 ### Security
 
+- **Hardened container images** (#59). The `engine`, `agent` and `web` images run as the
+  unprivileged user `closegate` (UID/GID 10001), with `/data` owned by it. The `python`,
+  `node` and `nginx-unprivileged` bases are pinned by digest, uv is copied from the pinned
+  `ghcr.io/astral-sh/uv:0.12.5` image instead of an install script piped into a shell, and
+  the oauth2-proxy image in `docker-compose.proxy.yml` is pinned to `v7.15.6` by digest.
+  `deploy/entrypoint.sh` starts every service with `uv run --no-sync`, so start-up never
+  writes to `/app/.venv`. The `web` image now serves the built UI with nginx (proxying
+  `/api/*` to the agent, `/healthz` for probes) instead of `vite preview`; `SERVICE=web` in
+  the Python images now exits with a pointer to the `web` image. `docker compose` builds
+  each service from its own target and runs it with `read_only: true`, a `/tmp` tmpfs,
+  `cap_drop: [ALL]` and `no-new-privileges`. A `closegate-data` volume created by the old
+  root images needs a one-time `chown -R 10001:10001` (see `deploy/README.md`, "Running
+  hardened"). The `demo` image still runs as root.
 - **Workspace actions are attributed to the signed-in user** (#54). The agent service
   used `human:demo-user` as the human actor for every session, so confirm, reject,
   escalate and AP approve reached the gate as the same actor whoever signed in.

@@ -10,14 +10,15 @@ PRAGMA synchronous=NORMAL;
 
 CREATE TABLE IF NOT EXISTS actors (
   id                 TEXT PRIMARY KEY,
-  kind               TEXT NOT NULL CHECK(kind IN ('human','engine','llm')),
+  kind               TEXT NOT NULL CHECK(kind IN ('human','engine','llm','service')),
   display_name       TEXT NOT NULL,
   created_at         TEXT NOT NULL DEFAULT (datetime('now')),
   -- Operator kill switch (#81). The engine refuses every state change by a
   -- 'suspended' actor (engine/actor_control.py). Only `closegate-engine actor
   -- suspend|resume` writes these columns; ActorRepo.upsert() never does.
   -- Databases created before #81 get the columns from
-  -- store/db.py:migrate_actor_status().
+  -- store/db.py:migrate_actor_status(); databases whose kind CHECK predates
+  -- 'service' actors (#155) are rebuilt by migrate_actor_service_kind().
   status             TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','suspended')),
   suspended_by       TEXT,
   suspended_at       TEXT,
@@ -205,8 +206,10 @@ CREATE TABLE IF NOT EXISTS toolgate_approvals (
   approved_by        TEXT,
   expires_at         TEXT,
   consumed_audit_id  INTEGER REFERENCES audit_events(id),
+  rejection_audit_id INTEGER REFERENCES audit_events(id),
+  rejected_by        TEXT,
   status             TEXT NOT NULL
-                     CHECK(status IN ('PENDING', 'APPROVED', 'CONSUMED'))
+                     CHECK(status IN ('PENDING', 'APPROVED', 'CONSUMED', 'REJECTED'))
 );
 CREATE INDEX IF NOT EXISTS idx_toolgate_approvals_key_status
   ON toolgate_approvals(approval_key, status);
